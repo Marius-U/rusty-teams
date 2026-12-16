@@ -7,6 +7,7 @@ use super::call_view::{camera_button, mute_button, round_control};
 use crate::app_state::AppState;
 use crate::call::CallWindows;
 use crate::theme;
+use crate::window_corners::WindowCorners as _;
 
 const BUTTON_SIZE: f32 = 26.;
 const BAR_RADIUS: f32 = 10.;
@@ -90,8 +91,51 @@ fn pin_button(windows: &Entity<CallWindows>, pinned: bool) -> Stateful<Div> {
         .on_click(move |_, _, cx| windows.update(cx, |windows, cx| windows.toggle_pin(cx)))
 }
 
+/// Where the window has a rounded client-side frame (Linux), the bar takes its corners: the
+/// frame clips square, so other corners would poke out of it and fray the red outline.
+fn bar_corners(window: &Window, cx: &App) -> Option<Corners<Pixels>> {
+    let corners = gpui_kit::component::window_corner_radii(window, cx);
+    (corners.top_left > px(0.) || corners.bottom_left > px(0.)).then_some(corners)
+}
+
+/// Flush against the top of the screen, as the bar opens: only the bottom is rounded.
+fn bottom_corners(radius: f32) -> Corners<Pixels> {
+    Corners {
+        top_left: px(0.),
+        top_right: px(0.),
+        bottom_left: px(radius),
+        bottom_right: px(radius),
+    }
+}
+
+/// The dot and the share text. On Linux they drag the bar: Wayland gives the window to the
+/// compositor, which moves it, and places it where it likes in the first place.
+fn grip(text: SharedString) -> Stateful<Div> {
+    let grip = h_flex()
+        .id("share-bar-grip")
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .gap(px(6.))
+        .items_center()
+        .child(
+            div()
+                .size(px(8.))
+                .flex_none()
+                .rounded_full()
+                .bg(theme::red()),
+        )
+        .child(div().flex_1().min_w_0().truncate().child(text));
+    #[cfg(target_os = "linux")]
+    let grip = grip
+        .cursor_grab()
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
+    grip
+}
+
 impl Render for ShareBarView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let corners = bar_corners(window, cx);
         let windows = self.windows.read(cx);
         let wake = self.windows.clone();
         let wake_on_move = move |_: &MouseMoveEvent, _: &mut Window, cx: &mut App| {
@@ -105,7 +149,7 @@ impl Render for ShareBarView {
                 .child(
                     div()
                         .size_full()
-                        .rounded_b(px(HANDLE_RADIUS))
+                        .corners(corners.unwrap_or(bottom_corners(HANDLE_RADIUS)))
                         .bg(theme::red()),
                 )
                 .into_any_element();
@@ -122,7 +166,7 @@ impl Render for ShareBarView {
             .px(px(10.))
             .gap(px(6.))
             .items_center()
-            .rounded_b(px(BAR_RADIUS))
+            .corners(corners.unwrap_or(bottom_corners(BAR_RADIUS)))
             .bg(theme::surface_raised())
             .border_1()
             .border_color(theme::red())
@@ -130,14 +174,7 @@ impl Render for ShareBarView {
             .text_size(px(12.))
             .font_weight(FontWeight::SEMIBOLD)
             .on_mouse_move(wake_on_move)
-            .child(
-                div()
-                    .size(px(8.))
-                    .flex_none()
-                    .rounded_full()
-                    .bg(theme::red()),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(text))
+            .child(grip(text.into()))
             .child(mute_button(
                 &self.app,
                 &call.model,
